@@ -1,0 +1,158 @@
+name: Build APK
+on: [push, workflow_dispatch]
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: '17' }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: '8.9' }
+      - name: Create project
+        run: |
+          mkdir -p app/src/main/java/com/ravi/jarvis app/src/main/res/xml
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include ':app'
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' }
+          android {
+            namespace 'com.ravi.jarvis'
+            compileSdk 34
+            defaultConfig { applicationId 'com.ravi.jarvis'; minSdk 26; targetSdk 34; versionCode 1; versionName '1.0' }
+          }
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+            <queries>
+              <package android:name="com.whatsapp"/>
+              <intent><action android:name="android.speech.RecognitionService"/></intent>
+            </queries>
+            <application android:label="Jarvis">
+              <activity android:name=".MainActivity" android:exported="true">
+                <intent-filter>
+                  <action android:name="android.intent.action.MAIN"/>
+                  <category android:name="android.intent.category.LAUNCHER"/>
+                </intent-filter>
+              </activity>
+              <service android:name=".JarvisService" android:exported="false"
+                  android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+                <intent-filter><action android:name="android.accessibilityservice.AccessibilityService"/></intent-filter>
+                <meta-data android:name="android.accessibilityservice" android:resource="@xml/service"/>
+              </service>
+            </application>
+          </manifest>
+          EOF
+          cat > app/src/main/res/xml/service.xml <<'EOF'
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:accessibilityEventTypes="typeWindowStateChanged"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:canPerformGestures="true"/>
+          EOF
+          cat > app/src/main/java/com/ravi/jarvis/MainActivity.java <<'EOF'
+          package com.ravi.jarvis;
+          import android.app.Activity;
+          import android.content.Intent;
+          import android.os.Bundle;
+          import android.provider.Settings;
+          import android.widget.Button;
+
+          public class MainActivity extends Activity {
+            protected void onCreate(Bundle b) {
+              super.onCreate(b);
+              requestPermissions(new String[]{android.Manifest.permission.RECORD_AUDIO}, 1);
+              Button btn = new Button(this);
+              btn.setText("Accessibility ఆన్ చేయండి");
+              btn.setOnClickListener(v -> startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)));
+              setContentView(btn);
+            }
+          }
+          EOF
+          cat > app/src/main/java/com/ravi/jarvis/JarvisService.java <<'EOF'
+          package com.ravi.jarvis;
+          import android.accessibilityservice.AccessibilityService;
+          import android.accessibilityservice.GestureDescription;
+          import android.content.Intent;
+          import android.graphics.Path;
+          import android.graphics.PixelFormat;
+          import android.os.Bundle;
+          import android.speech.*;
+          import android.util.DisplayMetrics;
+          import android.view.*;
+          import android.view.accessibility.AccessibilityEvent;
+          import android.widget.Button;
+          import android.widget.Toast;
+          import java.util.ArrayList;
+
+          public class JarvisService extends AccessibilityService implements RecognitionListener {
+            private SpeechRecognizer recognizer;
+            private Button mic;
+
+            protected void onServiceConnected() {
+              recognizer = SpeechRecognizer.createSpeechRecognizer(this);
+              recognizer.setRecognitionListener(this);
+              mic = new Button(this);
+              mic.setText("🎤");
+              mic.setOnClickListener(v -> listen());
+              WindowManager.LayoutParams p = new WindowManager.LayoutParams(180, 180,
+                  WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                  WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE, PixelFormat.TRANSLUCENT);
+              p.gravity = Gravity.END | Gravity.CENTER_VERTICAL;
+              ((WindowManager) getSystemService(WINDOW_SERVICE)).addView(mic, p);
+            }
+
+            private void listen() {
+              Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+              i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+              i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "te-IN");
+              mic.setText("...");
+              recognizer.startListening(i);
+            }
+
+            public void onResults(Bundle r) {
+              mic.setText("🎤");
+              ArrayList<String> list = r.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+              if (list == null || list.isEmpty()) return;
+              String s = list.get(0).toLowerCase();
+              toast(s);
+              if (s.contains("వాట్సాప్") || s.contains("whatsapp")) {
+                Intent w = getPackageManager().getLaunchIntentForPackage("com.whatsapp");
+                if (w != null) startActivity(w.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+              } else if (s.contains("వెనక్కి") || s.contains("బ్యాక్") || s.contains("back")) {
+                performGlobalAction(GLOBAL_ACTION_BACK);
+              } else if (s.contains("స్క్రోల్") || s.contains("scroll")) {
+                scroll();
+              }
+            }
+
+            private void scroll() {
+              DisplayMetrics m = getResources().getDisplayMetrics();
+              Path path = new Path();
+              path.moveTo(m.widthPixels / 2f, m.heightPixels * 0.75f);
+              path.lineTo(m.widthPixels / 2f, m.heightPixels * 0.25f);
+              dispatchGesture(new GestureDescription.Builder()
+                  .addStroke(new GestureDescription.StrokeDescription(path, 0, 300)).build(), null, null);
+            }
+
+            private void toast(String t) { Toast.makeText(this, t, Toast.LENGTH_SHORT).show(); }
+            public void onError(int e) { mic.setText("🎤"); toast("మళ్ళీ చెప్పండి (error " + e + ")"); }
+            public void onReadyForSpeech(Bundle b) {}
+            public void onBeginningOfSpeech() {}
+            public void onRmsChanged(float v) {}
+            public void onBufferReceived(byte[] b) {}
+            public void onEndOfSpeech() {}
+            public void onPartialResults(Bundle b) {}
+            public void onEvent(int t, Bundle b) {}
+            public void onAccessibilityEvent(AccessibilityEvent e) {}
+            public void onInterrupt() {}
+          }
+          EOF
+      - run: gradle assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: jarvis-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          
